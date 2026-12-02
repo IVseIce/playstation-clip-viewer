@@ -189,10 +189,20 @@ class MediaList extends _$MediaList {
   /// Used by one-click sync, which must see the whole library rather than just
   /// what the user happened to scroll past. Returns the full list of items.
   Future<List<MediaItem>> loadAllPages({int maxPages = 60}) async {
-    // Make sure we at least have the first page.
-    if (state.value == null && !state.isLoading) {
-      state = const AsyncValue.loading();
-      state = AsyncValue.data(await _fetchInitialPage());
+    // Make sure we at least have the first page. If the initial build is still
+    // in flight, wait for it rather than returning an empty list (which would
+    // make one-click sync claim the gallery is empty).
+    if (state.value == null) {
+      if (state.isLoading) {
+        try {
+          await future;
+        } catch (_) {
+          // Fall through to the empty-list return below; sync reports the error.
+        }
+      } else {
+        state = const AsyncValue.loading();
+        state = AsyncValue.data(await _fetchInitialPage());
+      }
     }
 
     var pages = 0;

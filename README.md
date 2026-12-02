@@ -10,9 +10,10 @@ This tool was built using AI as a way for me to test the capabilities of LLMs in
 
 ## ✨ Features
 
-- **Media Gallery**: Grid layout of your recent gameplay clips and screenshots.
+- **Media Gallery**: Grid layout of your gameplay clips and screenshots, with infinite scroll through the whole 14-day window.
+- **One-click sync**: Incremental download of everything not yet on disk, straight into a folder you choose once.
 - **Secure Authentication**: Official Sony login flow with 2FA support.
-- **Direct Downloads**: Save videos (MP4) and screenshots (JPG/PNG) directly to your PC.
+- **Direct Downloads**: Save videos (MP4) and screenshots (JPG/PNG) directly to your PC — with or without a save dialog.
 - **ShareX Upload Integration**: Import your ShareX .sxcu config and upload clips/screenshots directly to your own server or image host.
 - **Video Preview**: Watch clips immediately within the app before downloading.
 
@@ -38,8 +39,13 @@ This tool was built using AI as a way for me to test the capabilities of LLMs in
 ### Usage Guide
 1. **Sign In**: Launch the app and sign in with your PlayStation Network account. 
    *(Note: The login window connects strictly to `sonyentertainmentnetwork.com`)*.
-2. **Browse**: Your library auto-loads. Click refresh to sync recent captures.
-3. **Download**: Click any clip to open the Detail View, then hit the **Download** button to save.
+2. **Browse**: Your library auto-loads and keeps loading as you scroll.
+3. **Choose a folder** (optional but recommended): **Settings → Downloads → Choose folder**. With a folder set, downloads no longer prompt, and one-click sync has somewhere to write.
+4. **Download one item**: Click any clip to open the Detail View, then hit the **Download** button.
+5. **Sync everything**: Hit the ⟳ button in the app bar (the menu next to it picks *Everything / Screenshots only / Clips only*). Every capture that is not already in your folder is downloaded; existing files are skipped, so running it again is cheap.
+
+> [!TIP]
+> Because "already downloaded" is decided by the file being present, sync stays incremental even after moving the folder to another machine or reinstalling the app. Files are named `<Game> - <date> <time> - <short id>.jpg|mp4`, which also keeps several captures of the same game from overwriting each other.
 
 ## 🛠 For Developers
 
@@ -89,6 +95,7 @@ flutter test
 ## 📝 Todo
 - [ ] Multi-account support
 - [X] Auto-refresh logic (background fetch)
+- [X] Incremental one-click sync to a chosen folder
 - [ ] Scheduled auto refresh and downloading
 - [ ] Simple video trimming
 

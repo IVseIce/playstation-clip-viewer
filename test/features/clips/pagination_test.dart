@@ -338,5 +338,31 @@ void main() {
       final state = container.read(mediaListProvider).value!;
       expect(state.items.map((e) => e.id), ['A', 'B']);
     });
+
+    test('loadAllPages waits for an in-flight first page', () async {
+      final service = FakeMediaService({
+        null: MediaGalleryResponse(
+          ugcDocument: [buildItem('A')],
+          nextCursorMark: 'C1',
+        ),
+        'C1': MediaGalleryResponse(
+          ugcDocument: [buildItem('B')],
+          nextCursorMark: '-1',
+        ),
+      }, delay: const Duration(milliseconds: 40));
+      final container = makeContainer(service);
+
+      // Do NOT warm up: sync pressed immediately after launch, while the
+      // initial build is still running.
+      final items = await container
+          .read(mediaListProvider.notifier)
+          .loadAllPages();
+
+      expect(
+        items.map((e) => e.id),
+        ['A', 'B'],
+        reason: 'must not report an empty gallery just because page 1 was slow',
+      );
+    });
   });
 }
