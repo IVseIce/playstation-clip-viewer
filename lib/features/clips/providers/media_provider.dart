@@ -117,6 +117,7 @@ class MediaList extends _$MediaList {
       final mediaService = ref.read(psnMediaServiceProvider);
       final result = await mediaService.getMediaGallery(
         accessToken: tokens.accessToken,
+        limit: kGalleryPageSize,
       );
 
       // Store the CloudFront cookies for image requests
@@ -204,6 +205,7 @@ class MediaList extends _$MediaList {
       final result = await mediaService.getMediaGallery(
         accessToken: tokens.accessToken as String,
         cursor: from.nextCursor,
+        limit: kGalleryPageSize,
         paging: strategy,
         offset: strategy.isOffsetBased ? from.items.length : null,
       );
@@ -315,6 +317,7 @@ class MediaList extends _$MediaList {
       final mediaService = ref.read(psnMediaServiceProvider);
       final result = await mediaService.getMediaGallery(
         accessToken: tokens.accessToken,
+        limit: kGalleryPageSize,
       );
       ref.read(cloudFrontCookiesProvider.notifier).setCookies(result.cookies);
 

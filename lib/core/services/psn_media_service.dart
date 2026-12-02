@@ -84,6 +84,13 @@ enum PagingStrategy {
   };
 }
 
+/// Page size requested from the gallery endpoint.
+///
+/// The PS App asks for 20, which is why the client only ever saw 20 items.
+/// The service tolerates larger values (the ceiling, if any, is undocumented),
+/// so ask for more: a bigger page helps even when paging itself is broken.
+const int kGalleryPageSize = 100;
+
 /// Service for fetching media from PSN
 class PsnMediaService {
   final Dio _dio;
