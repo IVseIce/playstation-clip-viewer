@@ -47,6 +47,43 @@ class MediaGalleryResult {
   const MediaGalleryResult({required this.response, this.cookies});
 }
 
+/// Request-side parameter used to fetch the next page.
+///
+/// Sony never documented this endpoint, and none of the public
+/// reverse-engineering projects agree on the name: `psn-php` leaves a
+/// "Where does $cursor go??" TODO, `psn-client-ruby` marks the cursor
+/// parameter as unverified, and `ps-captures` sidesteps paging with
+/// `limit=100` altogether. Rather than hard-code one guess, the caller passes
+/// a strategy and falls back to the next one when a page yields nothing new.
+enum PagingStrategy {
+  /// What the PS App's own logs suggest, and what this project guessed first.
+  cursorMark,
+
+  /// Common shortened spelling.
+  cursor,
+
+  /// The response field name itself.
+  nextCursorMark,
+
+  /// Numeric offsets, for an API that turned out to be offset-based.
+  offset,
+  start,
+  startIndex;
+
+  /// Whether the value sent is a row offset rather than an opaque cursor.
+  bool get isOffsetBased =>
+      this == PagingStrategy.offset || this == PagingStrategy.start;
+
+  String get paramName => switch (this) {
+    PagingStrategy.cursorMark => 'cursorMark',
+    PagingStrategy.cursor => 'cursor',
+    PagingStrategy.nextCursorMark => 'nextCursorMark',
+    PagingStrategy.offset => 'offset',
+    PagingStrategy.start => 'start',
+    PagingStrategy.startIndex => 'startIndex',
+  };
+}
+
 /// Service for fetching media from PSN
 class PsnMediaService {
   final Dio _dio;
@@ -58,13 +95,19 @@ class PsnMediaService {
     required String accessToken,
     String? cursor,
     int limit = 20,
+    PagingStrategy paging = PagingStrategy.cursorMark,
+
+    /// Row offset to send for the offset-based strategies.
+    int? offset,
   }) async {
     try {
       final response = await _dio.get(
         PsnApi.mediaApiBaseUrl,
         queryParameters: {
           'limit': limit,
-          if (cursor != null) 'cursorMark': cursor,
+          'includeTokenizedUrls': 'true',
+          if (cursor != null)
+            paging.paramName: paging.isOffsetBased ? (offset ?? 0) : cursor,
         },
         options: Options(headers: {'Authorization': 'Bearer $accessToken'}),
       );

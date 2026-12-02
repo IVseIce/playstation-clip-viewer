@@ -40,12 +40,27 @@ class MediaListState {
   /// can return when new captures land between two page requests.
   final Set<String> _ids;
 
+  /// Which request parameter actually produced this page. Starts as a guess
+  /// and is corrected as soon as a strategy is proven to work.
+  final PagingStrategy paging;
+
+  /// True when pagination stopped because the server returned a page with
+  /// nothing new, rather than because it said "no more".
+  ///
+  /// These are very different outcomes and must not be shown as the same
+  /// thing: the first means our request is wrong (likely a bad cursor
+  /// parameter), the second means the library genuinely ended. Surfacing this
+  /// stops the UI from claiming "end of library" when the list is truncated.
+  final bool paginationStalled;
+
   const MediaListState({
     this.items = const [],
     this.nextCursor,
     this.isLoading = false,
     this.error,
     Set<String> ids = const {},
+    this.paginationStalled = false,
+    this.paging = PagingStrategy.cursorMark,
   }) : _ids = ids;
 
   /// Whether another page is available.
@@ -64,6 +79,8 @@ class MediaListState {
     bool clearNextCursor = false,
     bool clearError = false,
     Set<String>? ids,
+    bool? paginationStalled,
+    PagingStrategy? paging,
   }) {
     return MediaListState(
       items: items ?? this.items,
@@ -74,6 +91,8 @@ class MediaListState {
       isLoading: isLoading ?? this.isLoading,
       error: clearError ? null : (error ?? this.error),
       ids: ids ?? _ids,
+      paginationStalled: paginationStalled ?? this.paginationStalled,
+      paging: paging ?? this.paging,
     );
   }
 }
@@ -126,7 +145,6 @@ class MediaList extends _$MediaList {
       return;
     }
 
-    final cursor = currentState.nextCursor;
     state = AsyncValue.data(currentState.copyWith(isLoading: true, clearError: true));
 
     try {
@@ -141,39 +159,12 @@ class MediaList extends _$MediaList {
         return;
       }
 
-      final mediaService = ref.read(psnMediaServiceProvider);
-      final result = await mediaService.getMediaGallery(
-        accessToken: tokens.accessToken,
-        cursor: cursor,
+      final page = await _fetchNextPage(
+        tokens: tokens,
+        from: currentState,
       );
 
-      // Update cookies (they may refresh)
-      ref.read(cloudFrontCookiesProvider.notifier).setCookies(result.cookies);
-
-      final incoming = result.response.ugcDocument;
-      final seen = {...currentState.ids};
-      final merged = [...currentState.items];
-      for (final item in incoming) {
-        if (seen.add(item.id)) {
-          merged.add(item);
-        }
-      }
-
-      final nextCursor = _normalizeCursor(result.response.nextCursorMark);
-
-      // The API can hand back a cursor that points at a page containing only
-      // items we already have. Guard against looping forever on such a page by
-      // treating "no new items and cursor unchanged" as the end of the list.
-      final stalled = incoming.isEmpty ||
-          (merged.length == currentState.items.length && nextCursor == cursor);
-
-      state = AsyncValue.data(
-        MediaListState(
-          items: merged,
-          nextCursor: stalled ? null : nextCursor,
-          ids: seen,
-        ),
-      );
+      state = AsyncValue.data(page);
     } catch (e, stack) {
       final logger = ref.read(loggerServiceProvider);
       logger.logError('Error loading more media', e, stack);
@@ -182,6 +173,87 @@ class MediaList extends _$MediaList {
         currentState.copyWith(isLoading: false, error: e.toString()),
       );
     }
+  }
+
+  /// Try the current paging strategy, then fall back through the others until
+  /// one of them actually advances the list.
+  ///
+  /// Sony's gallery endpoint is undocumented and every public implementation
+  /// disagrees about (or gave up on) the request-side cursor parameter. Rather
+  /// than ship one hard-coded guess that silently returns page 1 forever, we
+  /// probe empirically at runtime and remember what worked.
+  Future<MediaListState> _fetchNextPage({
+    required dynamic tokens,
+    required MediaListState from,
+  }) async {
+    final mediaService = ref.read(psnMediaServiceProvider);
+    final tried = <PagingStrategy>{};
+
+    // Start with whatever produced the previous page, then try the rest.
+    final order = <PagingStrategy>[
+      from.paging,
+      ...PagingStrategy.values.where((s) => s != from.paging),
+    ];
+
+    MediaListState? best;
+
+    for (final strategy in order) {
+      if (tried.contains(strategy)) continue;
+      tried.add(strategy);
+
+      final result = await mediaService.getMediaGallery(
+        accessToken: tokens.accessToken as String,
+        cursor: from.nextCursor,
+        paging: strategy,
+        offset: strategy.isOffsetBased ? from.items.length : null,
+      );
+
+      ref.read(cloudFrontCookiesProvider.notifier).setCookies(result.cookies);
+
+      final incoming = result.response.ugcDocument;
+      final seen = {...from.ids};
+      final merged = [...from.items];
+      for (final item in incoming) {
+        if (seen.add(item.id)) merged.add(item);
+      }
+
+      final advanced = merged.length > from.items.length;
+      final nextCursor = _normalizeCursor(result.response.nextCursorMark);
+      final serverSaysDone = nextCursor == null;
+
+      if (advanced) {
+        // A strategy that returns new rows wins; keep using it from now on.
+        return MediaListState(
+          items: merged,
+          nextCursor: serverSaysDone ? null : nextCursor,
+          ids: seen,
+          paging: strategy,
+        );
+      }
+
+      // Not advanced. If the server explicitly says there is no cursor left,
+      // and we have already tried the strategy we trust, accept the end.
+      if (serverSaysDone && strategy == from.paging) {
+        return MediaListState(
+          items: merged,
+          nextCursor: null,
+          ids: seen,
+          paging: strategy,
+        );
+      }
+
+      // Otherwise remember the best attempt and try the next parameter name.
+      best ??= MediaListState(
+        items: merged,
+        nextCursor: null,
+        ids: seen,
+        paginationStalled: true,
+        paging: from.paging,
+      );
+    }
+
+    // Every strategy failed to advance: report a stall, not a clean end.
+    return best!;
   }
 
   /// Fetch every remaining page.

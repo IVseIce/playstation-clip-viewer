@@ -41,13 +41,20 @@ class FakeMediaService implements PsnMediaService {
 
   FakeMediaService(this.pages, {this.delay = Duration.zero});
 
+  /// Records the paging strategy each request used, so tests can assert the
+  /// fallback chain behaves.
+  final List<PagingStrategy> requestedStrategies = [];
+
   @override
   Future<MediaGalleryResult> getMediaGallery({
     required String accessToken,
     String? cursor,
     int limit = 20,
+    PagingStrategy paging = PagingStrategy.cursorMark,
+    int? offset,
   }) async {
     requestedCursors.add(cursor);
+    requestedStrategies.add(paging);
     if (delay > Duration.zero) await Future.delayed(delay);
     final page = pages[cursor];
     if (page == null) {
@@ -247,8 +254,12 @@ void main() {
           .loadAllPages();
 
       expect(items.map((e) => e.id), ['A']);
-      // Must not spin forever on a cursor that yields nothing new.
-      expect(service.requestedCursors.length, lessThan(6));
+      // Must not spin forever: one attempt per strategy, then stop.
+      expect(
+        service.requestedCursors.length,
+        lessThanOrEqualTo(PagingStrategy.values.length + 2),
+        reason: 'should try each strategy at most once, not loop',
+      );
     });
 
     test('concurrent loadMore calls request the page only once', () async {
@@ -339,6 +350,73 @@ void main() {
       expect(state.items.map((e) => e.id), ['A', 'B']);
     });
 
+    test('falls back to another cursor parameter when one is ignored', () async {
+      // Regression for the "20 items - end of library" report: the server
+      // ignored `cursorMark` and kept returning page 1. The notifier must
+      // retry with the other candidate parameter names, and adopt the one
+      // that works instead of declaring the library finished.
+      final service = StrategyAwareService(
+        // Every strategy returns page 1 except `start` (offset-based).
+        pageFor: (cursor, strategy, offset) {
+          if (cursor == null) return 'PAGE1';
+          if (strategy == PagingStrategy.start) return 'PAGE2';
+          return 'PAGE1'; // identical to page 1 -> no progress
+        },
+      );
+
+      final container = ProviderContainer(
+        overrides: [
+          psnMediaServiceProvider.overrideWithValue(service),
+          authProvider.overrideWith(FakeAuth.new),
+        ],
+      );
+      addTearDown(container.dispose);
+
+      final notifier = container.read(mediaListProvider.notifier);
+      await container.read(mediaListProvider.future);
+      await notifier.loadMore();
+
+      final state = container.read(mediaListProvider).value!;
+      expect(
+        state.items.length,
+        2,
+        reason: 'must have advanced past page 1 via a working strategy',
+      );
+      expect(state.paginationStalled, isFalse, reason: 'not a stall any more');
+      expect(
+        state.paging,
+        PagingStrategy.start,
+        reason: 'the working strategy should be remembered',
+      );
+    });
+
+    test('reports a stall (not a clean end) when every strategy fails', () async {
+      final service = StrategyAwareService(
+        pageFor: (cursor, strategy, offset) => 'PAGE1', // never advances
+      );
+
+      final container = ProviderContainer(
+        overrides: [
+          psnMediaServiceProvider.overrideWithValue(service),
+          authProvider.overrideWith(FakeAuth.new),
+        ],
+      );
+      addTearDown(container.dispose);
+
+      final notifier = container.read(mediaListProvider.notifier);
+      await container.read(mediaListProvider.future);
+      await notifier.loadMore();
+
+      final state = container.read(mediaListProvider).value!;
+      expect(state.items.length, 1);
+      expect(
+        state.paginationStalled,
+        isTrue,
+        reason: 'truncation must not be disguised as "end of library"',
+      );
+      expect(state.hasMore, isFalse);
+    });
+
     test('loadAllPages waits for an in-flight first page', () async {
       final service = FakeMediaService({
         null: MediaGalleryResponse(
@@ -365,4 +443,45 @@ void main() {
       );
     });
   });
+}
+
+/// Serves a different page per paging strategy, so tests can simulate the
+/// server ignoring some cursor parameter names.
+class StrategyAwareService implements PsnMediaService {
+  /// Returns 'PAGE1' / 'PAGE2' (or null for "no page") per request.
+  final String? Function(String? cursor, PagingStrategy strategy, int? offset)
+  pageFor;
+
+  StrategyAwareService({required this.pageFor});
+
+  @override
+  Future<MediaGalleryResult> getMediaGallery({
+    required String accessToken,
+    String? cursor,
+    int limit = 20,
+    PagingStrategy paging = PagingStrategy.cursorMark,
+    int? offset,
+  }) async {
+    final which = pageFor(cursor, paging, offset);
+    final docs = switch (which) {
+      'PAGE1' => [buildItem('A')],
+      'PAGE2' => [buildItem('B')],
+      _ => <MediaItem>[],
+    };
+    return MediaGalleryResult(
+      response: MediaGalleryResponse(
+        ugcDocument: docs,
+        // Mirror the real API: an ignored cursor still reports a cursor.
+        nextCursorMark: cursor == null ? 'C1' : (which == 'PAGE2' ? '-1' : 'C1'),
+      ),
+      cookies: const CloudFrontCookies(
+        keyPairId: 'k',
+        signature: 's',
+        policy: 'p',
+      ),
+    );
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }

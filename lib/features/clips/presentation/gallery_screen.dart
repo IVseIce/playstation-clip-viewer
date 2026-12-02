@@ -295,6 +295,7 @@ class _GalleryScreenState extends ConsumerState<GalleryScreen> {
                   isLoading: state.isLoading,
                   hasMore: state.hasMore,
                   itemCount: state.items.length,
+                  stalled: state.paginationStalled,
                 );
               }
               final item = state.items[index];
@@ -495,10 +496,15 @@ class _GridFooter extends StatelessWidget {
   final bool hasMore;
   final int itemCount;
 
+  /// The list stopped because the server ignored our paging request, not
+  /// because the library ended. Shown differently on purpose.
+  final bool stalled;
+
   const _GridFooter({
     required this.isLoading,
     required this.hasMore,
     required this.itemCount,
+    this.stalled = false,
   });
 
   @override
@@ -509,6 +515,32 @@ class _GridFooter extends StatelessWidget {
           width: 24,
           height: 24,
           child: CircularProgressIndicator(strokeWidth: 2),
+        ),
+      );
+    }
+    if (stalled) {
+      return Center(
+        child: Padding(
+          padding: const EdgeInsets.all(12),
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Icon(
+                Icons.warning_amber_rounded,
+                size: 20,
+                color: Theme.of(context).colorScheme.error,
+              ),
+              const SizedBox(height: 6),
+              Text(
+                'Stopped after $itemCount items: the server did not return a '
+                'next page. Older captures may be missing.',
+                textAlign: TextAlign.center,
+                style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                  color: Theme.of(context).colorScheme.error,
+                ),
+              ),
+            ],
+          ),
         ),
       );
     }
