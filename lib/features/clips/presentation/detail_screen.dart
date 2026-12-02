@@ -9,6 +9,7 @@ import '../../../../core/services/download_service.dart';
 import '../../../../core/services/upload_service.dart';
 import '../../settings/presentation/settings_screen.dart';
 import '../../upload/providers/upload_settings_provider.dart';
+import '../../settings/providers/app_settings_provider.dart';
 import '../data/media_item.dart';
 
 class DetailScreen extends ConsumerStatefulWidget {
@@ -98,6 +99,41 @@ class _DetailScreenState extends ConsumerState<DetailScreen> {
       _isDownloading = true;
       _downloadProgress = 0.0;
     });
+
+    // Honour the folder configured in Settings: when it is set, saving is a
+    // single click with no dialog; otherwise fall back to asking.
+    final downloadDirectory = ref
+        .read(appSettingsProvider)
+        .value
+        ?.downloadDirectory;
+
+    if (downloadDirectory != null && downloadDirectory.isNotEmpty) {
+      try {
+        final written = await _downloadService.downloadToDirectory(
+          widget.item,
+          directory: downloadDirectory,
+          cookies: widget.cookies,
+        );
+        if (!mounted) return;
+        setState(() => _isDownloading = false);
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              written == null
+                  ? 'Already saved in $downloadDirectory'
+                  : 'Saved to $written',
+            ),
+          ),
+        );
+      } catch (e) {
+        if (!mounted) return;
+        setState(() => _isDownloading = false);
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text('Download failed: $e')));
+      }
+      return;
+    }
 
     await _downloadService.downloadMedia(
       widget.item,
