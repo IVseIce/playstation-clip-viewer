@@ -96,39 +96,52 @@ class SyncRunner extends _$SyncRunner {
       var failed = 0;
       var completed = 0;
 
-      for (final item in pending) {
-        if (_cancelRequested) break;
+      // Download with bounded parallelism.
+      //
+      // Sequential transfers left the link idle between files: each capture
+      // pays a TLS handshake (0.5–4.5s to PSN's edge on this network) before
+      // any byte of the file arrives. A small pool keeps several transfers in
+      // flight so those handshakes overlap, which is the single biggest win
+      // for a gallery of small screenshots.
+      const maxParallel = 4;
+      var cursor = 0;
 
-        final name = MediaFileNaming.fileName(item);
-        state = state.copyWith(
-          currentFile: name,
-          completed: completed,
-          downloaded: downloaded,
-          failed: failed,
-        );
+      Future<void> worker() async {
+        while (true) {
+          if (_cancelRequested) return;
+          final index = cursor++;
+          if (index >= pending.length) return;
+          final item = pending[index];
 
-        try {
-          final written = await downloader.downloadToDirectory(
-            item,
-            directory: directory,
-            cookies: signingCookies,
-          );
-          // `null` means the file appeared between the scan and the download,
-          // i.e. nothing to transfer — neither a success nor a failure.
-          if (written != null) downloaded++;
-        } catch (e, stack) {
-          failed++;
-          // A single failure must never abort the whole run.
-          await logger.logError('Sync failed for ${item.id}', e, stack);
+          state = state.copyWith(currentFile: MediaFileNaming.fileName(item));
+
+          try {
+            final written = await downloader.downloadToDirectory(
+              item,
+              directory: directory,
+              cookies: signingCookies,
+            );
+            // `null` means the file appeared between the scan and the download,
+            // i.e. nothing to transfer — neither a success nor a failure.
+            if (written != null) {
+              state = state.copyWith(downloaded: state.downloaded + 1);
+            }
+          } catch (e, stack) {
+            // A single failure must never abort the whole run.
+            state = state.copyWith(failed: state.failed + 1);
+            await logger.logError('Sync failed for ${item.id}', e, stack);
+          }
+
+          state = state.copyWith(completed: state.completed + 1);
         }
-
-        completed++;
-        state = state.copyWith(
-          completed: completed,
-          downloaded: downloaded,
-          failed: failed,
-        );
       }
+
+      await Future.wait(
+        List.generate(
+          maxParallel < pending.length ? maxParallel : pending.length,
+          (_) => worker(),
+        ),
+      );
 
       final cancelled = _cancelRequested;
       final summary = cancelled

@@ -1,5 +1,6 @@
 import 'package:dio/dio.dart';
 import '../constants/psn_api.dart';
+import 'psn_net.dart';
 import '../../features/clips/data/media_gallery_response.dart';
 
 /// Exception for PSN media API errors
@@ -87,15 +88,15 @@ enum PagingStrategy {
 /// Page size requested from the gallery endpoint.
 ///
 /// The PS App asks for 20, which is why the client only ever saw 20 items.
-/// The service tolerates larger values (the ceiling, if any, is undocumented),
-/// so ask for more: a bigger page helps even when paging itself is broken.
-const int kGalleryPageSize = 100;
+/// 50 is a deliberate middle ground: large enough to cut round trips, small
+/// enough that pulling a page still feels responsive on a slow link.
+const int kGalleryPageSize = 50;
 
 /// Service for fetching media from PSN
 class PsnMediaService {
   final Dio _dio;
 
-  PsnMediaService({Dio? dio}) : _dio = dio ?? Dio();
+  PsnMediaService({Dio? dio}) : _dio = dio ?? PsnNet.createDio();
 
   /// Fetch media gallery page with CloudFront cookies
   Future<MediaGalleryResult> getMediaGallery({

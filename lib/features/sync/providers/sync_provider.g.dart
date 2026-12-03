@@ -103,7 +103,7 @@ final class SyncRunnerProvider
   }
 }
 
-String _$syncRunnerHash() => r'9f0e51cf4d1f7aa49bbddfba43e395af65fcdb94';
+String _$syncRunnerHash() => r'a9dc41675cad820e0ce544d9464e61b097edd6c7';
 
 /// One-click incremental sync.
 ///

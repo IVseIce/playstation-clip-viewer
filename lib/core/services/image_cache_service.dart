@@ -1,128 +1,142 @@
 import 'dart:async';
 import 'dart:collection';
+
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
 
-/// Image cache with strict sequential loading using a queue
+import 'psn_net.dart';
+
+/// Image cache with bounded-concurrency fetching.
+///
+/// The previous implementation was strictly sequential *and* slept 150 ms
+/// between requests, so showing 50 thumbnails cost at least 7.5 s of pure
+/// waiting and could only ever have one request in flight. That is a large
+/// part of why the gallery felt extremely slow to settle.
+///
+/// Now a small pool of workers drains a shared queue, so several thumbnails
+/// transfer in parallel while still bounding how hard Sony's CDN is hit.
 class ImageCacheService {
   static final ImageCacheService _instance = ImageCacheService._();
   static ImageCacheService get instance => _instance;
 
   ImageCacheService._();
 
+  /// How many thumbnail requests may be in flight at once.
+  ///
+  /// Kept modest on purpose: this is a personal-use client talking to Sony's
+  /// CDN, so a handful of parallel requests is plenty and stays polite.
+  static const int _maxConcurrent = 6;
+
+  /// Delay applied *per worker* between its requests, not globally. Small
+  /// enough to stay responsive, large enough not to burst the CDN.
+  static const Duration _delayBetweenRequests = Duration(milliseconds: 30);
+
   final Map<String, Uint8List> _cache = {};
   final Map<String, Completer<Uint8List?>> _pending = {};
   final Queue<_FetchRequest> _queue = Queue();
-  final Dio _dio = Dio();
+  final Dio _dio = PsnNet.createDio(receiveTimeout: const Duration(seconds: 45));
 
-  bool _isProcessing = false;
-  static const Duration _delayBetweenRequests = Duration(milliseconds: 150);
+  int _activeWorkers = 0;
 
-  /// Get image bytes from cache or queue for sequential fetch
+  /// Get image bytes from cache, or queue a fetch.
   Future<Uint8List?> getImage(String url) async {
     final cacheKey = _getCacheKey(url);
 
-    // Return from cache immediately if available
-    if (_cache.containsKey(cacheKey)) {
-      return _cache[cacheKey];
-    }
+    final cached = _cache[cacheKey];
+    if (cached != null) return cached;
 
-    // If already pending, wait for that request
-    if (_pending.containsKey(cacheKey)) {
-      return _pending[cacheKey]!.future;
-    }
+    final inFlight = _pending[cacheKey];
+    if (inFlight != null) return inFlight.future;
 
-    // Create a completer and add to queue
     final completer = Completer<Uint8List?>();
     _pending[cacheKey] = completer;
-    _queue.add(
-      _FetchRequest(url: url, cacheKey: cacheKey, completer: completer),
-    );
+    _queue.add(_FetchRequest(url: url, cacheKey: cacheKey, completer: completer));
 
-    // Start processing queue if not already running
-    _startProcessing();
-
+    _pump();
     return completer.future;
   }
 
-  void _startProcessing() {
-    if (_isProcessing) return;
-    _isProcessing = true;
-    _processNext();
+  /// Start workers until the concurrency budget is used up or the queue drains.
+  void _pump() {
+    while (_queue.isNotEmpty && _activeWorkers < _maxConcurrent) {
+      _activeWorkers++;
+      // Deliberately not awaited: each worker runs independently.
+      unawaited(_worker());
+    }
   }
 
-  Future<void> _processNext() async {
-    if (_queue.isEmpty) {
-      _isProcessing = false;
-      return;
-    }
+  Future<void> _worker() async {
+    try {
+      while (true) {
+        if (_queue.isEmpty) return;
+        final request = _queue.removeFirst();
 
-    final request = _queue.removeFirst();
+        final cached = _cache[request.cacheKey];
+        if (cached != null) {
+          // Fetched by another worker while this one waited.
+          request.completer.complete(cached);
+          _pending.remove(request.cacheKey);
+          continue;
+        }
 
-    // Skip if already cached (loaded by another request)
-    if (_cache.containsKey(request.cacheKey)) {
-      request.completer.complete(_cache[request.cacheKey]);
-      _pending.remove(request.cacheKey);
-      // Process next immediately
-      _processNext();
-      return;
-    }
-
-    int attempts = 0;
-    bool success = false;
-    const maxRetries = 3;
-
-    while (attempts < maxRetries && !success) {
-      attempts++;
-      try {
-        final response = await _dio.get<List<int>>(
-          request.url,
-          options: Options(responseType: ResponseType.bytes),
-        );
-
-        if (response.data != null) {
-          final bytes = Uint8List.fromList(response.data!);
+        final bytes = await _fetchWithRetry(request.url);
+        if (bytes != null) {
           _cache[request.cacheKey] = bytes;
           request.completer.complete(bytes);
-          success = true;
-        }
-      } catch (e) {
-        // Only retry if we haven't hit max attempts
-        if (attempts < maxRetries) {
-          debugPrint(
-            'Image fetch error for ${request.cacheKey} (attempt $attempts): $e. Retrying...',
-          );
-          // Backoff delay: 500ms, 1000ms...
-          await Future.delayed(Duration(milliseconds: 500 * attempts));
         } else {
-          debugPrint('Image fetch failed after $maxRetries attempts: $e');
+          request.completer.complete(null);
+        }
+        _pending.remove(request.cacheKey);
+
+        await Future<void>.delayed(_delayBetweenRequests);
+      }
+    } finally {
+      _activeWorkers--;
+      // A worker may have exited while items were added; restart if needed.
+      if (_queue.isNotEmpty) _pump();
+    }
+  }
+
+  Future<Uint8List?> _fetchWithRetry(String url) async {
+    const maxAttempts = 3;
+    for (var attempt = 1; attempt <= maxAttempts; attempt++) {
+      try {
+        final response = await _dio.get<List<int>>(
+          url,
+          options: Options(responseType: ResponseType.bytes),
+        );
+        final data = response.data;
+        if (data != null) return Uint8List.fromList(data);
+      } catch (e) {
+        if (attempt < maxAttempts) {
+          debugPrint(
+            'Image fetch failed (attempt $attempt): '
+            '${e.toString().split('\n').first}. Retrying...',
+          );
+          await Future<void>.delayed(Duration(milliseconds: 300 * attempt));
+        } else {
+          debugPrint('Image fetch failed after $maxAttempts attempts: $e');
         }
       }
     }
-
-    if (!success) {
-      request.completer.complete(null);
-    }
-
-    _pending.remove(request.cacheKey);
-
-    // Wait before next request
-    await Future.delayed(_delayBetweenRequests);
-    _processNext();
+    return null;
   }
 
   String _getCacheKey(String url) {
-    final uri = Uri.parse(url);
-    return uri.path;
+    // CloudFront query strings are per-request signatures; the path alone
+    // identifies the asset, so that is the cache key.
+    final uri = Uri.tryParse(url);
+    return uri?.path.isNotEmpty == true ? uri!.path : url;
   }
 
-  /// Clear all cached images
+  /// Clear all cached images.
   void clearCache() {
     _cache.clear();
   }
 
   int get cacheSize => _cache.length;
   int get queueSize => _queue.length;
+  int get activeWorkers => _activeWorkers;
 }
 
 class _FetchRequest {

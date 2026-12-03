@@ -6,9 +6,12 @@ import 'package:flutter/foundation.dart';
 import '../../features/clips/data/media_item.dart';
 import '../utils/media_file_naming.dart';
 import 'psn_media_service.dart';
+import 'psn_net.dart';
 
 class DownloadService {
-  final Dio _dio = Dio();
+  /// Configured with timeouts: a bare `Dio()` waits forever on a dead socket,
+  /// which is what made downloads appear to hang for minutes.
+  final Dio _dio = PsnNet.createDio(receiveTimeout: PsnNet.downloadIdleTimeout);
 
   /// Resolve the CDN URL for an item, applying CloudFront signing when needed.
   ///
@@ -111,6 +114,12 @@ class DownloadService {
     return Directory(candidate).existsSync() ? candidate : null;
   }
 
+  /// Downloads one file, retrying a stalled connection.
+  ///
+  /// A single attempt used to wait forever on a half-open socket, which is what
+  /// made a few-MB screenshot appear to take minutes. Each attempt is bounded
+  /// by [PsnNet.downloadIdleTimeout]; a stall is retried from scratch (to a
+  /// `.part` file) instead of hanging or writing a truncated file.
   Future<void> _downloadToFile(
     MediaItem item,
     String savePath, {
@@ -118,34 +127,45 @@ class DownloadService {
     void Function(double progress)? onProgress,
   }) async {
     final downloadUrl = resolveUrl(item, cookies: cookies);
-
-    // Write to a temporary sibling first so an interrupted transfer never
-    // leaves a half file under the real name (which would be skipped next run).
     final tempPath = '$savePath.part';
-    try {
-      await _dio.download(
-        downloadUrl,
-        tempPath,
-        onReceiveProgress: (received, total) {
-          if (total > 0 && onProgress != null) {
-            onProgress(received / total);
-          }
-        },
-      );
-      final tempFile = File(tempPath);
-      if (await tempFile.exists()) {
-        await tempFile.rename(savePath);
-      }
-    } catch (_) {
-      final tempFile = File(tempPath);
-      if (await tempFile.exists()) {
-        try {
-          await tempFile.delete();
-        } catch (_) {
-          // Best effort cleanup.
+    const maxAttempts = 3;
+
+    for (var attempt = 1; ; attempt++) {
+      try {
+        await _dio.download(
+          downloadUrl,
+          tempPath,
+          onReceiveProgress: (received, total) {
+            if (total > 0 && onProgress != null) {
+              onProgress(received / total);
+            }
+          },
+          options: Options(receiveTimeout: PsnNet.downloadIdleTimeout),
+        );
+
+        final tempFile = File(tempPath);
+        if (await tempFile.exists()) {
+          await tempFile.rename(savePath);
         }
+        return;
+      } catch (e) {
+        // Never leave a partial file behind; it would be skipped next run.
+        final tempFile = File(tempPath);
+        if (await tempFile.exists()) {
+          try {
+            await tempFile.delete();
+          } catch (_) {
+            // Best effort cleanup.
+          }
+        }
+
+        if (attempt >= maxAttempts) rethrow;
+        debugPrint(
+          'Download attempt $attempt failed for ${item.id}: '
+          '${e.toString().split('\n').first}. Retrying...',
+        );
+        await Future<void>.delayed(Duration(milliseconds: 500 * attempt));
       }
-      rethrow;
     }
   }
 }

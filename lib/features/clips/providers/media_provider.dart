@@ -100,6 +100,16 @@ class MediaListState {
 /// Media list notifier with pagination
 @Riverpod(keepAlive: true)
 class MediaList extends _$MediaList {
+  /// Consecutive background-refresh failures.
+  ///
+  /// With no network (DNS down, proxy off) the 2-minute timer used to fire a
+  /// doomed request forever, filling the log and waking the radio. After a
+  /// failure the interval backs off instead of retrying blindly.
+  int _refreshFailures = 0;
+
+  /// Earliest time the next background refresh may run.
+  DateTime? _nextRefreshAllowed;
+
   @override
   Future<MediaListState> build() async {
     return _fetchInitialPage();
@@ -310,6 +320,11 @@ class MediaList extends _$MediaList {
     final currentState = state.value;
     if (currentState == null || currentState.isLoading) return;
 
+    final nextAllowed = _nextRefreshAllowed;
+    if (nextAllowed != null && DateTime.now().isBefore(nextAllowed)) {
+      return; // backing off after recent failures
+    }
+
     try {
       final tokens = await ref.read(authProvider.notifier).getValidTokens();
       if (tokens == null) return;
@@ -334,6 +349,8 @@ class MediaList extends _$MediaList {
 
       if (additions.isEmpty) {
         // Nothing new; keep the current list (and its scroll position) intact.
+        _refreshFailures = 0;
+        _nextRefreshAllowed = null;
         return;
       }
 
@@ -349,8 +366,18 @@ class MediaList extends _$MediaList {
         ),
       );
     } catch (e, stack) {
+      _refreshFailures++;
+      // 2min, 4min, 8min, capped at 30min.
+      final backoffMinutes = (1 << _refreshFailures.clamp(0, 4)).clamp(2, 30);
+      _nextRefreshAllowed = DateTime.now().add(
+        Duration(minutes: backoffMinutes),
+      );
       final logger = ref.read(loggerServiceProvider);
-      logger.logError('Background refresh failed', e, stack);
+      logger.logError(
+        'Background refresh failed (backing off ${backoffMinutes}m)',
+        e,
+        stack,
+      );
     }
   }
 
