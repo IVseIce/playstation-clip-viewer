@@ -1,3 +1,17 @@
+/// Identity and usability rules, grounded in a real 444-capture account dump.
+///
+/// What the dump proved:
+///   * 444 entries, 444 distinct ids, 444 distinct preview URLs — the server
+///     does not repeat entries, so identity is simply the id.
+///   * 3 entries were aborted uploads (`transcodeStatus=error`,
+///     `cloudStatus=error`, `transcodeError="upload aborted"`), and those were
+///     exactly the 3 whose asset endpoint returned 404.
+///
+/// An earlier version of these tests asserted that entries sharing an asset URL
+/// were "the same capture". That assumption was wrong and is now the opposite
+/// of what the data says: distinct ids mean distinct captures.
+library;
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:psclips/features/clips/data/media_item.dart';
 import 'package:psclips/features/clips/providers/media_provider.dart';
@@ -10,6 +24,8 @@ MediaItem item({
   String preview = 'https://cdn/p.jpg',
   String uploadDate = '2026-11-30T10:00:00Z',
   int? fileSize,
+  String? transcodeStatus,
+  String? cloudStatus,
 }) {
   return MediaItem(
     id: id,
@@ -24,109 +40,100 @@ MediaItem item({
     videoUrl: video,
     downloadUrl: download,
     fileSize: fileSize,
+    transcodeStatus: transcodeStatus,
+    cloudStatus: cloudStatus,
   );
 }
 
 void main() {
-  group('identityKey - the duplicate-screenshot bug', () {
-    test('same asset under two different ids is one identity', () {
-      // This is what the user hit: one screenshot appeared as both the first
-      // and the third tile because a page boundary shifted and the API
-      // re-listed it under a new id.
+  group('identityKey', () {
+    test('is the server id', () {
+      expect(identityKey(item(id: 'psnABC', shot: 'https://cdn/s.png')), 'psnABC');
+    });
+
+    test('two ids are two captures even with identical URLs', () {
+      // The old code merged these; the real data says that is wrong.
       final a = item(id: 'UGC1', shot: 'https://cdn/shot.png');
       final b = item(id: 'UGC2', shot: 'https://cdn/shot.png');
 
-      expect(identityKey(a), identityKey(b));
-    });
-
-    test('different assets are different identities even with equal previews', () {
-      final a = item(id: 'UGC1', shot: 'https://cdn/shot_A.png');
-      final b = item(id: 'UGC2', shot: 'https://cdn/shot_B.png');
-
       expect(identityKey(a), isNot(identityKey(b)));
     });
 
-    test('ignores per-request signature query strings', () {
+    test('identical fileSize and near-identical timestamps stay distinct', () {
+      // Real dump contained 3 such pairs (same byte size, ~1-2 min apart).
       final a = item(
-        id: 'UGC1',
-        shot: 'https://cdn/shot.png?Signature=AAA&Key-Pair-Id=K',
+        id: 'psnA',
+        shot: 'https://cdn/a.png',
+        fileSize: 8418911,
+        uploadDate: '2026-11-28T15:46:45.278Z',
       );
       final b = item(
-        id: 'UGC2',
-        shot: 'https://cdn/shot.png?Signature=BBB&Key-Pair-Id=K',
+        id: 'psnB',
+        shot: 'https://cdn/b.png',
+        fileSize: 8418911,
+        uploadDate: '2026-11-28T15:46:16.359Z',
       );
 
-      expect(identityKey(a), identityKey(b));
-    });
-
-    test('videos compare by their own asset, not screenshots', () {
-      final vid = item(id: 'V1', video: 'https://cdn/clip.mp4');
-      final shot = item(id: 'S1', shot: 'https://cdn/clip.mp4');
-      // Same path, so intentionally the same identity: it is the same file.
-      expect(identityKey(vid), identityKey(shot));
-    });
-
-    test('entries with no asset at all do not swallow each other', () {
-      // Premium edge case: the phantom entries the user saw could not be
-      // loaded or downloaded. They must never collapse two real captures.
-      final a = item(id: 'PHANTOM1', preview: '');
-      final b = item(id: 'PHANTOM2', preview: '');
-
       expect(identityKey(a), isNot(identityKey(b)));
+    });
+
+    test('an entry with no asset still keys on its id', () {
+      expect(identityKey(item(id: 'psnNoAsset', preview: '')), 'psnNoAsset');
     });
   });
 
   group('isDownloadable', () {
-    test('false when every asset URL is missing', () {
-      expect(isDownloadable(item(id: 'X')), isFalse);
-    });
-
-    test('true when only a screenshot URL is present', () {
+    test('true when a URL is present and the upload completed', () {
       expect(isDownloadable(item(id: 'X', shot: 'https://cdn/s.png')), isTrue);
     });
 
-    test('true when only a video URL is present', () {
-      expect(isDownloadable(item(id: 'X', video: 'https://cdn/v.mp4')), isTrue);
+    test('false when every URL is missing', () {
+      expect(isDownloadable(item(id: 'X')), isFalse);
+    });
+
+    test('false for an aborted upload even though URLs look fine', () {
+      final aborted = item(
+        id: 'X',
+        shot: 'https://cdn/s.png',
+        transcodeStatus: 'error',
+        cloudStatus: 'error',
+      );
+      expect(isDownloadable(aborted), isFalse);
     });
 
     test('ignores whitespace-only URLs', () {
       expect(isDownloadable(item(id: 'X', shot: '   ')), isFalse);
     });
+
+    test('a video with only videoUrl is downloadable', () {
+      expect(
+        isDownloadable(item(id: 'V', video: 'https://cdn/v.mp4')),
+        isTrue,
+      );
+    });
   });
 
-  group('dedupeByMedia', () {
-    test('collapses the same capture listed twice', () {
-      final items = [
-        item(id: 'UGC1', shot: 'https://cdn/dup.png'),
-        item(id: 'UGC2', shot: 'https://cdn/unique.png'),
-        item(id: 'UGC3', shot: 'https://cdn/dup.png'),
-      ];
-
-      final out = dedupeByMedia(items);
-
-      expect(out.map((e) => e.id), ['UGC1', 'UGC2']);
+  group('hasUsableAsset', () {
+    test('accepts complete uploads', () {
+      expect(
+        hasUsableAsset(
+          item(id: 'X', transcodeStatus: 'complete', cloudStatus: 'active'),
+        ),
+        isTrue,
+      );
     });
 
-    test('keeps the first occurrence (newest first ordering)', () {
-      final items = [
-        item(id: 'NEWER', shot: 'https://cdn/x.png', uploadDate: '2026-12-01T00:00:00Z'),
-        item(id: 'OLDER', shot: 'https://cdn/x.png', uploadDate: '2026-11-01T00:00:00Z'),
-      ];
-
-      expect(dedupeByMedia(items).single.id, 'NEWER');
+    test('rejects transcode errors', () {
+      expect(hasUsableAsset(item(id: 'X', transcodeStatus: 'error')), isFalse);
     });
 
-    test('leaves a clean list untouched', () {
-      final items = [
-        item(id: 'A', shot: 'https://cdn/a.png'),
-        item(id: 'B', shot: 'https://cdn/b.png'),
-      ];
-
-      expect(dedupeByMedia(items), hasLength(2));
+    test('rejects cloud-status errors', () {
+      expect(hasUsableAsset(item(id: 'X', cloudStatus: 'error')), isFalse);
     });
 
-    test('handles an empty list', () {
-      expect(dedupeByMedia([]), isEmpty);
+    test('accepts when the fields are absent', () {
+      // Do not hide content just because an older response omitted the fields.
+      expect(hasUsableAsset(item(id: 'X')), isTrue);
     });
   });
 }

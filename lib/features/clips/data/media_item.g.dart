@@ -22,6 +22,8 @@ _MediaItem _$MediaItemFromJson(Map<String, dynamic> json) => _MediaItem(
   fileSize: (json['fileSize'] as num?)?.toInt(),
   resolution: json['resolution'] as String?,
   transcodeStatus: json['transcodeStatus'] as String?,
+  cloudStatus: json['cloudStatus'] as String?,
+  transcodeError: json['transcodeError'] as String?,
   expireAt: json['expireAt'] as String?,
 );
 
@@ -42,6 +44,8 @@ Map<String, dynamic> _$MediaItemToJson(_MediaItem instance) =>
       'fileSize': instance.fileSize,
       'resolution': instance.resolution,
       'transcodeStatus': instance.transcodeStatus,
+      'cloudStatus': instance.cloudStatus,
+      'transcodeError': instance.transcodeError,
       'expireAt': instance.expireAt,
     };
 

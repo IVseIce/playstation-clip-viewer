@@ -174,6 +174,9 @@ class _GalleryScreenState extends ConsumerState<GalleryScreen> {
       ),
       body: Column(
         children: [
+          if (mediaState.value != null &&
+              mediaState.value!.hiddenBrokenCount > 0)
+            _HiddenBrokenNotice(count: mediaState.value!.hiddenBrokenCount),
           if (syncState.isRunning || syncState.finishedMessage != null)
             _SyncBanner(
               progress: syncState,
@@ -826,6 +829,44 @@ class _SelectableGridCellState extends State<_SelectableGridCell> {
       onTap: widget.onTap,
       onDownload: widget.onDownload,
       isDownloading: widget.isDownloading,
+    );
+  }
+}
+
+
+/// Tells the user that some captures were dropped because Sony marked them as
+/// failed uploads, instead of silently showing a shorter gallery.
+class _HiddenBrokenNotice extends StatelessWidget {
+  final int count;
+
+  const _HiddenBrokenNotice({required this.count});
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Container(
+      width: double.infinity,
+      color: theme.colorScheme.surfaceContainerHighest.withValues(alpha: 0.6),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+      child: Row(
+        children: [
+          Icon(
+            Icons.info_outline,
+            size: 14,
+            color: theme.colorScheme.onSurfaceVariant,
+          ),
+          const SizedBox(width: 6),
+          Expanded(
+            child: Text(
+              '$count capture${count == 1 ? '' : 's'} hidden — the upload never '
+              'finished on Sony\'s side, so there is nothing to show.',
+              style: theme.textTheme.labelSmall?.copyWith(
+                color: theme.colorScheme.onSurfaceVariant,
+              ),
+            ),
+          ),
+        ],
+      ),
     );
   }
 }

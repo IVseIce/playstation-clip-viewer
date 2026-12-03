@@ -30,9 +30,19 @@ sealed class MediaItem with _$MediaItem {
     int? fileSize,
     String? resolution,
 
-    /// Server-side transcode state (`COMPLETED`, `FAILED`, `PROCESSING`, ...).
-    /// A failed/in-progress transcode has no usable asset yet.
+    /// Server-side transcode state: `complete` for normal captures, `error`
+    /// for uploads that never finished.
     String? transcodeStatus,
+
+    /// Server-side lifecycle state: `active` normally, `error` for aborted
+    /// uploads. Verified against a real account: the 3 captures with
+    /// `transcodeStatus=error` / `transcodeError="upload aborted"` are exactly
+    /// the 3 whose asset URL endpoint returns 404, so this field is the
+    /// authoritative "this capture has no usable file" signal.
+    String? cloudStatus,
+
+    /// Human-readable reason when the transcode failed, e.g. `upload aborted`.
+    String? transcodeError,
 
     /// When the capture expires from Sony's cloud (14-day window).
     String? expireAt,

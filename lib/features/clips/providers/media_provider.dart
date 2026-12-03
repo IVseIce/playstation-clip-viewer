@@ -48,6 +48,10 @@ class MediaListState {
   /// and is corrected as soon as a strategy is proven to work.
   final PagingStrategy paging;
 
+  /// How many captures the server listed but marked as failed uploads, and
+  /// which were therefore left out of [items].
+  final int hiddenBrokenCount;
+
   /// True when pagination stopped because the server returned a page with
   /// nothing new, rather than because it said "no more".
   ///
@@ -65,6 +69,7 @@ class MediaListState {
     Set<String> ids = const {},
     this.paginationStalled = false,
     this.paging = PagingStrategy.cursorMark,
+    this.hiddenBrokenCount = 0,
   }) : _ids = ids;
 
   /// Whether another page is available.
@@ -85,6 +90,7 @@ class MediaListState {
     Set<String>? ids,
     bool? paginationStalled,
     PagingStrategy? paging,
+    int? hiddenBrokenCount,
   }) {
     return MediaListState(
       items: items ?? this.items,
@@ -97,6 +103,7 @@ class MediaListState {
       ids: ids ?? _ids,
       paginationStalled: paginationStalled ?? this.paginationStalled,
       paging: paging ?? this.paging,
+      hiddenBrokenCount: hiddenBrokenCount ?? this.hiddenBrokenCount,
     );
   }
 }
@@ -107,33 +114,7 @@ class MediaListState {
 /// Order matters: an entry with no resolvable media at all (all URLs empty) is
 /// given a key that can never collide, because such an entry is a phantom the
 /// gallery occasionally emits and must not swallow a real capture.
-String identityKey(MediaItem item) {
-  String strip(String? url) {
-    if (url == null || url.isEmpty) return '';
-    final uri = Uri.tryParse(url);
-    // CloudFront signatures live in the query; the path identifies the asset.
-    return uri?.path.isNotEmpty == true ? uri!.path : url;
-  }
-
-  // First non-empty asset path identifies the media.
-  final media = [
-    strip(item.screenshotUrl),
-    strip(item.videoUrl),
-    strip(item.downloadUrl),
-  ].firstWhere((v) => v.isNotEmpty, orElse: () => '');
-  if (media.isNotEmpty) return 'media:$media';
-
-  // No full-size asset. A bare preview path is NOT enough to claim two entries
-  // are the same capture: the API can reuse a preview URL, and collapsing on
-  // that alone would silently drop real screenshots. Include the timing and
-  // size so only a genuinely identical entry merges.
-  final preview = strip(item.smallPreviewImage);
-  if (preview.isNotEmpty) {
-    return 'preview:$preview|${item.uploadDate}|${item.fileSize ?? ''}';
-  }
-
-  return 'id:${item.id}';
-}
+String identityKey(MediaItem item) => item.id;
 
 /// Drop later entries that describe the same media as an earlier one.
 ///
@@ -148,13 +129,41 @@ List<MediaItem> dedupeByMedia(List<MediaItem> items) {
   return out;
 }
 
-/// Whether an item has an address we can actually download.
+/// Whether the server considers this capture's file usable.
 ///
-/// The gallery occasionally lists entries whose asset has expired or whose
-/// transcode failed; those can be neither displayed nor downloaded.
+/// Verified against a real account (444 captures): exactly 3 entries carried
+/// `transcodeStatus = error` / `cloudStatus = error` with
+/// `transcodeError = "upload aborted"`, and those same 3 were the only ones
+/// whose asset URL endpoint answered 404. The list response still hands out
+/// `screenshotUrl`/`smallPreviewImage` strings for them, which is why they
+/// rendered as broken tiles instead of being obviously missing.
+bool hasUsableAsset(MediaItem item) {
+  if (item.transcodeStatus == 'error') return false;
+  if (item.cloudStatus == 'error') return false;
+  return true;
+}
+
+/// Whether an item has an address we can actually download AND the server
+/// finished producing it.
 bool isDownloadable(MediaItem item) {
+  if (!hasUsableAsset(item)) return false;
   bool has(String? url) => url != null && url.trim().isNotEmpty;
   return has(item.downloadUrl) || has(item.screenshotUrl) || has(item.videoUrl);
+}
+
+/// Drop captures the server itself has marked as failed uploads.
+///
+/// These cannot be displayed or downloaded, and including them only produces
+/// error tiles. They are kept out of the list entirely, but see
+/// [MediaListState.hiddenBrokenCount] so the UI can mention how many were
+/// dropped rather than silently shrinking the gallery.
+List<MediaItem> _stripBrokenCaptures(List<MediaItem> items) {
+  return items.where(hasUsableAsset).toList();
+}
+
+/// Number of entries dropped from a page because the upload failed.
+int countBrokenCaptures(List<MediaItem> items) {
+  return items.where((i) => !hasUsableAsset(i)).length;
 }
 
 /// Media list notifier with pagination
@@ -193,11 +202,13 @@ class MediaList extends _$MediaList {
       // Store the CloudFront cookies for image requests
       ref.read(cloudFrontCookiesProvider.notifier).setCookies(result.cookies);
 
-      final deduped = dedupeByMedia(result.response.ugcDocument);
+      final raw = result.response.ugcDocument;
+      final deduped = _stripBrokenCaptures(raw);
       return MediaListState(
         items: deduped,
         nextCursor: _normalizeCursor(result.response.nextCursorMark),
         ids: deduped.map(identityKey).toSet(),
+        hiddenBrokenCount: countBrokenCaptures(raw),
       );
     } catch (e, stack) {
       final logger = ref.read(loggerServiceProvider);
@@ -282,7 +293,8 @@ class MediaList extends _$MediaList {
 
       ref.read(cloudFrontCookiesProvider.notifier).setCookies(result.cookies);
 
-      final incoming = result.response.ugcDocument;
+      final rawIncoming = result.response.ugcDocument;
+      final incoming = _stripBrokenCaptures(rawIncoming);
       final seen = {...from.ids};
       final merged = [...from.items];
       for (final item in incoming) {
@@ -300,6 +312,8 @@ class MediaList extends _$MediaList {
           nextCursor: serverSaysDone ? null : nextCursor,
           ids: seen,
           paging: strategy,
+          hiddenBrokenCount:
+              from.hiddenBrokenCount + countBrokenCaptures(rawIncoming),
         );
       }
 
@@ -396,7 +410,7 @@ class MediaList extends _$MediaList {
       );
       ref.read(cloudFrontCookiesProvider.notifier).setCookies(result.cookies);
 
-      final fresh = result.response.ugcDocument;
+      final fresh = _stripBrokenCaptures(result.response.ugcDocument);
       if (fresh.isEmpty) return;
 
       final seen = {...currentState.ids};

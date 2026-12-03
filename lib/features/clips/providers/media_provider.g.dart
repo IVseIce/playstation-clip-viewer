@@ -144,7 +144,7 @@ final class MediaListProvider
   MediaList create() => MediaList();
 }
 
-String _$mediaListHash() => r'e4efd947a83ab15b942e1eb4ab2b7b5516952608';
+String _$mediaListHash() => r'3647c2f18fc6fd13fd338b68d3b74cbb6b8eb024';
 
 /// Media list notifier with pagination
 
