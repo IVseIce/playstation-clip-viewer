@@ -36,8 +36,12 @@ class MediaListState {
 
   final String? error;
 
-  /// Ids already contained in [items], used to drop duplicates that the API
-  /// can return when new captures land between two page requests.
+  /// Identity keys already contained in [items], used to drop duplicates.
+  ///
+  /// The API can hand back the same capture under two different `id` values
+  /// when a page boundary shifts (the user saw the same screenshot appear as
+  /// both item 1 and item 3 of a page). Keying on the id alone kept both, so
+  /// dedupe now also considers the media identity — see [identityKey].
   final Set<String> _ids;
 
   /// Which request parameter actually produced this page. Starts as a guess
@@ -97,6 +101,62 @@ class MediaListState {
   }
 }
 
+/// Stable identity for a capture, tolerant of the API returning the same media
+/// under different ids.
+///
+/// Order matters: an entry with no resolvable media at all (all URLs empty) is
+/// given a key that can never collide, because such an entry is a phantom the
+/// gallery occasionally emits and must not swallow a real capture.
+String identityKey(MediaItem item) {
+  String strip(String? url) {
+    if (url == null || url.isEmpty) return '';
+    final uri = Uri.tryParse(url);
+    // CloudFront signatures live in the query; the path identifies the asset.
+    return uri?.path.isNotEmpty == true ? uri!.path : url;
+  }
+
+  // First non-empty asset path identifies the media.
+  final media = [
+    strip(item.screenshotUrl),
+    strip(item.videoUrl),
+    strip(item.downloadUrl),
+  ].firstWhere((v) => v.isNotEmpty, orElse: () => '');
+  if (media.isNotEmpty) return 'media:$media';
+
+  // No full-size asset. A bare preview path is NOT enough to claim two entries
+  // are the same capture: the API can reuse a preview URL, and collapsing on
+  // that alone would silently drop real screenshots. Include the timing and
+  // size so only a genuinely identical entry merges.
+  final preview = strip(item.smallPreviewImage);
+  if (preview.isNotEmpty) {
+    return 'preview:$preview|${item.uploadDate}|${item.fileSize ?? ''}';
+  }
+
+  return 'id:${item.id}';
+}
+
+/// Drop later entries that describe the same media as an earlier one.
+///
+/// Keeps the first occurrence, which is the newest upload when the API returns
+/// newest-first.
+List<MediaItem> dedupeByMedia(List<MediaItem> items) {
+  final seen = <String>{};
+  final out = <MediaItem>[];
+  for (final item in items) {
+    if (seen.add(identityKey(item))) out.add(item);
+  }
+  return out;
+}
+
+/// Whether an item has an address we can actually download.
+///
+/// The gallery occasionally lists entries whose asset has expired or whose
+/// transcode failed; those can be neither displayed nor downloaded.
+bool isDownloadable(MediaItem item) {
+  bool has(String? url) => url != null && url.trim().isNotEmpty;
+  return has(item.downloadUrl) || has(item.screenshotUrl) || has(item.videoUrl);
+}
+
 /// Media list notifier with pagination
 @Riverpod(keepAlive: true)
 class MediaList extends _$MediaList {
@@ -133,11 +193,11 @@ class MediaList extends _$MediaList {
       // Store the CloudFront cookies for image requests
       ref.read(cloudFrontCookiesProvider.notifier).setCookies(result.cookies);
 
-      final items = result.response.ugcDocument;
+      final deduped = dedupeByMedia(result.response.ugcDocument);
       return MediaListState(
-        items: items,
+        items: deduped,
         nextCursor: _normalizeCursor(result.response.nextCursorMark),
-        ids: items.map((e) => e.id).toSet(),
+        ids: deduped.map(identityKey).toSet(),
       );
     } catch (e, stack) {
       final logger = ref.read(loggerServiceProvider);
@@ -226,7 +286,7 @@ class MediaList extends _$MediaList {
       final seen = {...from.ids};
       final merged = [...from.items];
       for (final item in incoming) {
-        if (seen.add(item.id)) merged.add(item);
+        if (seen.add(identityKey(item))) merged.add(item);
       }
 
       final advanced = merged.length > from.items.length;
@@ -342,7 +402,7 @@ class MediaList extends _$MediaList {
       final seen = {...currentState.ids};
       final additions = <MediaItem>[];
       for (final item in fresh) {
-        if (seen.add(item.id)) {
+        if (seen.add(identityKey(item))) {
           additions.add(item);
         }
       }

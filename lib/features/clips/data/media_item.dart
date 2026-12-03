@@ -29,6 +29,13 @@ sealed class MediaItem with _$MediaItem {
     String? downloadUrl,
     int? fileSize,
     String? resolution,
+
+    /// Server-side transcode state (`COMPLETED`, `FAILED`, `PROCESSING`, ...).
+    /// A failed/in-progress transcode has no usable asset yet.
+    String? transcodeStatus,
+
+    /// When the capture expires from Sony's cloud (14-day window).
+    String? expireAt,
   }) = _MediaItem;
 
   factory MediaItem.fromJson(Map<String, dynamic> json) =>

@@ -37,6 +37,99 @@ class SyncRunner extends _$SyncRunner {
     state = state.copyWith(isCancelled: true);
   }
 
+  /// Download a specific set of captures (used by multi-select).
+  ///
+  /// Same machinery as [syncAll] but the list comes from the UI instead of the
+  /// whole gallery, and it deliberately does not walk pages — the user picked
+  /// from what is already loaded.
+  Future<SyncProgress> syncSelected({
+    required List<MediaItem> items,
+    required String directory,
+    CloudFrontCookies? cookies,
+  }) async {
+    if (state.isRunning) return state;
+    if (items.isEmpty) {
+      state = const SyncProgress(finishedMessage: 'Nothing selected.');
+      return state;
+    }
+
+    _cancelRequested = false;
+    final logger = ref.read(loggerServiceProvider);
+    final signingCookies = cookies ?? ref.read(cloudFrontCookiesProvider);
+    final pending = pendingItems(items, directory: directory);
+    final alreadyPresent = items.length - pending.length;
+
+    if (pending.isEmpty) {
+      state = SyncProgress(
+        skipped: alreadyPresent,
+        finishedMessage:
+            'All $alreadyPresent selected item'
+            '${alreadyPresent == 1 ? ' is' : 's are'} already in your folder.',
+      );
+      return state;
+    }
+
+    state = SyncProgress(
+      total: pending.length,
+      skipped: alreadyPresent,
+      isRunning: true,
+      currentFile: 'Starting…',
+    );
+
+    final downloader = ref.read(downloadServiceProvider);
+    var index = 0;
+
+    Future<void> worker() async {
+      while (true) {
+        if (_cancelRequested) return;
+        final i = index++;
+        if (i >= pending.length) return;
+        final item = pending[i];
+
+        state = state.copyWith(currentFile: MediaFileNaming.fileName(item));
+
+        try {
+          final written = await downloader.downloadToDirectory(
+            item,
+            directory: directory,
+            cookies: signingCookies,
+          );
+          if (written != null) {
+            state = state.copyWith(downloaded: state.downloaded + 1);
+          }
+        } catch (e, stack) {
+          state = state.copyWith(failed: state.failed + 1);
+          await logger.logError('Selected download failed for ${item.id}', e, stack);
+        }
+        state = state.copyWith(completed: state.completed + 1);
+      }
+    }
+
+    const maxParallel = 4;
+    await Future.wait(
+      List.generate(
+        maxParallel < pending.length ? maxParallel : pending.length,
+        (_) => worker(),
+      ),
+    );
+
+    final failed = state.failed;
+    state = SyncProgress(
+      total: pending.length,
+      completed: state.completed,
+      downloaded: state.downloaded,
+      skipped: alreadyPresent,
+      failed: failed,
+      isCancelled: _cancelRequested,
+      finishedMessage: _cancelRequested
+          ? 'Cancelled.'
+          : 'Done — ${state.downloaded} downloaded, $alreadyPresent already present'
+                '${failed > 0 ? ', $failed failed' : ''}.',
+    );
+    _cancelRequested = false;
+    return state;
+  }
+
   /// Pull every capture that is not on disk yet into [directory].
   ///
   /// Returns the final progress snapshot.

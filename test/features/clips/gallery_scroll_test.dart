@@ -24,8 +24,11 @@ MediaItem buildItem(String id) {
     sceTitleName: 'Game',
     uploadDate: '2026-11-30T10:00:00Z',
     ugcType: MediaType.screenshot,
-    smallPreviewImage: 'https://cdn/small.jpg',
-    largePreviewImage: 'https://cdn/large.jpg',
+    // Distinct per item: identity is derived from the asset path, so a shared
+    // fixture URL would make every item look like the same capture.
+    smallPreviewImage: 'https://cdn/small_$id.jpg',
+    largePreviewImage: 'https://cdn/large_$id.jpg',
+    screenshotUrl: 'https://cdn/shot_$id.png',
   );
 }
 

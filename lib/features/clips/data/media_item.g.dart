@@ -21,6 +21,8 @@ _MediaItem _$MediaItemFromJson(Map<String, dynamic> json) => _MediaItem(
   downloadUrl: json['downloadUrl'] as String?,
   fileSize: (json['fileSize'] as num?)?.toInt(),
   resolution: json['resolution'] as String?,
+  transcodeStatus: json['transcodeStatus'] as String?,
+  expireAt: json['expireAt'] as String?,
 );
 
 Map<String, dynamic> _$MediaItemToJson(_MediaItem instance) =>
@@ -39,6 +41,8 @@ Map<String, dynamic> _$MediaItemToJson(_MediaItem instance) =>
       'downloadUrl': instance.downloadUrl,
       'fileSize': instance.fileSize,
       'resolution': instance.resolution,
+      'transcodeStatus': instance.transcodeStatus,
+      'expireAt': instance.expireAt,
     };
 
 const _$MediaTypeEnumMap = {MediaType.screenshot: 1, MediaType.video: 2};
